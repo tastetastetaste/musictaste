@@ -18,6 +18,7 @@ import {
   IUserCollectionViewFilters,
   MultiValueFilterEnum,
   RatingFilterEnum,
+  withSubgenres,
   YearFilterEnum,
 } from 'shared';
 import { StickyContainer } from '../../components/containers/sticky-container';
@@ -356,6 +357,17 @@ const UserMusicFilters = ({
     }));
   }, [tagsData, collectionView]);
 
+  const { data: genresData } = useQuery(cacheKeys.genresKey(), () =>
+    api.getGenres(),
+  );
+
+  const viewGenres = useMemo(() => {
+    const { genre, genreValues } = collectionView?.filters ?? {};
+    return genresData && genre && genreValues?.length
+      ? withSubgenres(genresData.genres, genreValues)
+      : undefined;
+  }, [genresData, collectionView]);
+
   const releaseTypeOptions = useMemo(() => {
     if (
       collectionView?.filters.type &&
@@ -567,12 +579,10 @@ const UserMusicFilters = ({
           placeholder="Genre"
           icon={<IconMusic size={20} />}
           filter={
-            collectionView?.filters.genre &&
-            collectionView.filters.genreValues?.length
+            viewGenres
               ? (genreId) => {
-                  const isIncluded =
-                    collectionView.filters.genreValues!.includes(genreId);
-                  return collectionView.filters.genre ===
+                  const isIncluded = viewGenres.has(genreId);
+                  return collectionView?.filters.genre ===
                     MultiValueFilterEnum.isanyof
                     ? isIncluded
                     : !isIncluded;

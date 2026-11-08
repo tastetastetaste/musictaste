@@ -1,3 +1,4 @@
+import { withSubgenres } from '../genres/genre-links';
 import {
   Inject,
   Injectable,
@@ -5,7 +6,6 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import dayjs from 'dayjs';
 import {
   CommentEntityType,
   FindReleasesType,
@@ -330,8 +330,12 @@ export class ReleasesService {
       qb.innerJoin(
         ReleaseGenre,
         'rg',
-        'rg.releaseId = release.id AND rg.votesAvg > 0 AND rg.genreId = :genreId',
-        { genreId },
+        'rg.releaseId = release.id AND rg.votesAvg > 0 AND rg.genreId IN (:...genreIds)',
+        {
+          genreIds: await withSubgenres(this.releasesRepository.manager, [
+            genreId,
+          ]),
+        },
       );
     }
 
@@ -440,20 +444,30 @@ export class ReleasesService {
     // filter by genre
     if (genreIds && genreIds.length > 0) {
       if (includeAllGenres) {
-        genreIds.forEach((genreId, index) => {
+        for (const [index, genreId] of genreIds.entries()) {
           qb.innerJoin(
             ReleaseGenre,
             `rg${index}`,
-            `rg${index}.releaseId = release.id AND rg${index}.votesAvg > 0 AND rg${index}.genreId = :genreId${index}`,
-            { [`genreId${index}`]: genreId },
+            `rg${index}.releaseId = release.id AND rg${index}.votesAvg > 0 AND rg${index}.genreId IN (:...genreIds${index})`,
+            {
+              [`genreIds${index}`]: await withSubgenres(
+                this.releasesRepository.manager,
+                [genreId],
+              ),
+            },
           );
-        });
+        }
       } else {
         qb.innerJoin(
           ReleaseGenre,
           'rg',
           'rg.releaseId = release.id AND rg.votesAvg > 0 AND rg.genreId IN (:...genreIds)',
-          { genreIds },
+          {
+            genreIds: await withSubgenres(
+              this.releasesRepository.manager,
+              genreIds,
+            ),
+          },
         );
       }
     } else {

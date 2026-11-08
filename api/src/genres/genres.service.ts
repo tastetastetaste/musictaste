@@ -1,3 +1,4 @@
+import { countReleasesPerGenre, withSubgenres } from './genre-links';
 import {
   Injectable,
   NotFoundException,
@@ -53,11 +54,24 @@ export class GenresService {
       },
     });
 
+    const releaseGenres = await this.releaseGenreRepository
+      .createQueryBuilder('rg')
+      .select('rg.releaseId', 'releaseId')
+      .addSelect('rg.genreId', 'genreId')
+      .where('rg.votesAvg > 0')
+      .getRawMany();
+
+    const counts = await countReleasesPerGenre(
+      this.releaseGenreRepository.manager,
+      releaseGenres,
+    );
+
     return {
       genres: genres.map((genre: any) => ({
         id: genre.id,
         name: genre.name,
         parentIds: genre.__parentsConnection__?.map((p) => p.parentId) || [],
+        releasesCount: counts.get(genre.id) || 0,
       })),
     };
   }
@@ -70,6 +84,18 @@ export class GenresService {
 
     if (!genre) throw new NotFoundException();
 
+    const releasesCountResult = await this.releaseGenreRepository
+      .createQueryBuilder('rg')
+      .select('COUNT(DISTINCT rg.releaseId)', 'count')
+      .where('rg.votesAvg > 0 AND rg.genreId IN (:...genreIds)', {
+        genreIds: await withSubgenres(this.releaseGenreRepository.manager, [
+          id,
+        ]),
+      })
+      .getRawOne();
+
+    const releasesCount = parseInt(releasesCountResult?.count, 10) || 0;
+
     return {
       genre: {
         id: genre.id,
@@ -77,6 +103,7 @@ export class GenresService {
         bio: genre.bio,
         parentIds: genre.__parentsConnection__?.map((p) => p.parentId) || [],
         subgenreIds: genre.__childrenConnection__?.map((p) => p.genreId) || [],
+        releasesCount,
       },
     };
   }

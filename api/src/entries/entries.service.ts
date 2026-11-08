@@ -18,6 +18,7 @@ import {
   MultiValueFilterEnum,
 } from 'shared';
 import { In, Repository, SelectQueryBuilder } from 'typeorm';
+import { Genre } from '../../db/entities/genre.entity';
 import { Rating } from '../../db/entities/rating.entity';
 import { ReleaseArtist } from '../../db/entities/release-artist.entity';
 import { ReleaseGenre } from '../../db/entities/release-genre.entity';
@@ -26,6 +27,7 @@ import { TrackVote } from '../../db/entities/track-vote.entity';
 import { UserFollowing } from '../../db/entities/user-following.entity';
 import { UserReleaseTag } from '../../db/entities/user-release-tag.entity';
 import { UserRelease } from '../../db/entities/user-release.entity';
+import { countReleasesPerGenre, withSubgenres } from '../genres/genre-links';
 import { ReleasesService } from '../releases/releases.service';
 import { UsersService } from '../users/users.service';
 import { mapEntries } from './entries.utils';
@@ -237,6 +239,35 @@ export class EntriesService {
     };
   }
 
+  private async applyGenreFilter(
+    urQB: SelectQueryBuilder<UserRelease>,
+    operator: MultiValueFilterEnum,
+    genreIds: string[],
+    param: string,
+  ) {
+    const ids = await withSubgenres(
+      this.userReleaseRepository.manager,
+      genreIds,
+    );
+
+    urQB
+      .andWhere((qb) => {
+        const subQuery = qb
+          .subQuery()
+          .select('1')
+          .from(ReleaseGenre, 'subg')
+          .where('subg.releaseId = ur.releaseId')
+          .andWhere('subg.votesAvg > 0')
+          .andWhere(`subg.genreId IN (:...${param})`)
+          .getQuery();
+
+        return operator === MultiValueFilterEnum.isnotanyof
+          ? `NOT EXISTS ${subQuery}`
+          : `EXISTS ${subQuery}`;
+      })
+      .setParameter(param, ids);
+  }
+
   private async applyFilters(
     urQB: SelectQueryBuilder<UserRelease>,
     filters: UserCollectionViewFilters,
@@ -367,30 +398,13 @@ export class EntriesService {
           .setParameter('artistValues', filters.artistValues);
     }
 
-    if (filters.genre && filters.genreValues?.length) {
-      if (filters.genre === MultiValueFilterEnum.isanyof)
-        urQB
-          .innerJoin(ReleaseGenre, 'rg', 'rg.releaseId = ur.releaseId')
-          .andWhere('rg.votesAvg > 0')
-          .andWhere('rg.genreId IN (:...genreValues)', {
-            genreValues: filters.genreValues,
-          });
-      else if (filters.genre === MultiValueFilterEnum.isnotanyof)
-        urQB
-          .andWhere((qb) => {
-            const subQuery = qb
-              .subQuery()
-              .select('1')
-              .from(ReleaseGenre, 'subrg')
-              .where('subrg.releaseId = ur.releaseId')
-              .andWhere('subrg.votesAvg > 0')
-              .andWhere('subrg.genreId IN (:...genreValues)')
-              .getQuery();
-
-            return `NOT EXISTS ${subQuery}`;
-          })
-          .setParameter('genreValues', filters.genreValues);
-    }
+    if (filters.genre && filters.genreValues?.length)
+      await this.applyGenreFilter(
+        urQB,
+        filters.genre,
+        filters.genreValues,
+        'genreValues',
+      );
 
     if (filters.label && filters.labelValues?.length) {
       if (filters.label === MultiValueFilterEnum.isanyof)
@@ -686,7 +700,6 @@ export class EntriesService {
     };
 
     const typeFilter = intersect(types, filters.type, filters.typeValues);
-    const genreFilter = intersect(genres, filters.genre, filters.genreValues);
     const artistFilter = intersect(
       artists,
       filters.artist,
@@ -697,14 +710,13 @@ export class EntriesService {
 
     if (
       typeFilter.isDisjoint ||
-      genreFilter.isDisjoint ||
       artistFilter.isDisjoint ||
       labelFilter.isDisjoint ||
       tagFilter.isDisjoint
     )
       return emptyResponse;
 
-    this.applyFilters(
+    await this.applyFilters(
       urQB,
       {
         ...yearFilters,
@@ -713,8 +725,8 @@ export class EntriesService {
         type: typeFilter.op,
         typeValues: typeFilter.values,
 
-        genre: genreFilter.op,
-        genreValues: genreFilter.values,
+        genre: filters.genre,
+        genreValues: filters.genreValues,
 
         artist: artistFilter.op,
         artistValues: artistFilter.values,
@@ -731,6 +743,15 @@ export class EntriesService {
       sortBy,
       { skipRatingJoin: true },
     );
+
+    // Filter by requested genres after applying filters
+    if (genres?.length)
+      await this.applyGenreFilter(
+        urQB,
+        MultiValueFilterEnum.isanyof,
+        genres,
+        'requestedGenres',
+      );
 
     const [result, totalItems] = await urQB
       .limit(pageSize)
@@ -1038,27 +1059,28 @@ export class EntriesService {
       }
     }
 
-    const genres = await urQB
+    const releaseGenres = await urQB
       .innerJoin(
         ReleaseGenre,
         'stats_rg',
         'stats_rg.releaseId = ur.releaseId AND stats_rg.votesAvg > 0',
       )
-      .leftJoin('stats_rg.genre', 'stats_genre')
-      .select('stats_genre.id', 'genreId')
-      .addSelect('stats_genre.name', 'genreName')
-      .addSelect('COUNT(stats_genre.id)::int', 'genreCount')
-      .orderBy('COUNT(stats_genre.id)', 'DESC')
-      .groupBy('stats_genre.id')
+      .select('ur.releaseId', 'releaseId')
+      .addSelect('stats_rg.genreId', 'genreId')
       .getRawMany();
 
-    const result = genres.map((ug) => ({
-      id: ug.genreId,
-      name: ug.genreName,
-      count: ug.genreCount,
-    }));
+    const { manager } = this.userReleaseRepository;
+    const counts = await countReleasesPerGenre(manager, releaseGenres);
+    if (!counts.size) return [];
 
-    return result;
+    const genres = await manager.find(Genre, {
+      select: ['id', 'name'],
+      where: { id: In([...counts.keys()]) },
+    });
+
+    return genres
+      .map(({ id, name }) => ({ id, name, count: counts.get(id)! }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   }
   async userEntriesLabels(userId: string, collectionViewId?: string) {
     const urQB = this.userReleaseRepository

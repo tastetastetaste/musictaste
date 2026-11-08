@@ -1,6 +1,7 @@
 import {
   Column,
   Entity,
+  Index,
   JoinColumn,
   ManyToOne,
   OneToMany,
@@ -17,6 +18,7 @@ export class ReleaseGenre extends SharedBaseEntity {
   @Column()
   genreId: string;
 
+  @Index()
   @Column()
   releaseId: string;
 

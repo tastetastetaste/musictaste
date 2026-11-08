@@ -144,12 +144,14 @@ export interface IGenre {
   bio?: string;
   parentIds?: string[];
   subgenreIds?: string[];
+  releasesCount?: number;
 }
 
 export interface IGenreSummary {
   id: string;
   name: string;
   parentIds?: string[];
+  releasesCount?: number;
 }
 
 export interface ILabel {
