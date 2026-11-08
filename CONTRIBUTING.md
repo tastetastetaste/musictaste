@@ -139,7 +139,7 @@ You can either make changes directly on GitHub or set up the project locally.
   pnpm api typeorm migration:generate ./db/migration/[migration-name]
   ```
 
-  Note: If you encounter errors while generating a migration, use Node.js v18.
+  Note: If you encounter errors while generating a migration, use Node.js v18.18.2.
 
 - To generate using nest cli tools, run:
 
